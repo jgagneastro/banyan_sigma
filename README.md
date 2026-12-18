@@ -8,7 +8,7 @@ This is the Python version of BANYAN Σ. The IDL version can be found at https:/
 ## PURPOSE:
 Calculate the membership probability that a given astrophysical object belongs to one of the stellar-population hypotheses included in the bundled BANYAN Sigma model file, using Bayesian inference. This tool uses the sky position and proper motion measurements of an object, with optional radial velocity (RV) and distance (D) measurements, to derive a Bayesian membership probability.
 	       
-Please see Gagné et al. 2018 (accepted for publication in ApJS, http://adsabs.harvard.edu/abs/2018arXiv180109051G) for more detail on the original BANYAN Sigma method. The default model file distributed with this package has been updated to the Gagné et al. 2026 MOCAdb paper models (https://ui.adsabs.harvard.edu/abs/2026arXiv260215695G/abstract).
+Please see Gagné et al. 2018 (accepted for publication in ApJS, http://adsabs.harvard.edu/abs/2018arXiv180109051G) for more detail on the original BANYAN Sigma method. The bundled [Gaia DR4 parameters](src/banyan_sigma/data/banyan_sigma_parameters.fits) are MOCAdb public **BSMDID 32**. They describe 8,001 associations with 11,999 Gaussian components and include ten Galactic field components. The [model guide](https://mocadb.ca/en/gaia-dr4-banyan-sigma-models) describes the training rosters, fits, calibration and limitations. For the previous [MOCAdb paper](https://ui.adsabs.harvard.edu/abs/2026arXiv260215695G/abstract) file, see [the preceding revision](https://github.com/jgagneastro/banyan_sigma/blob/6a3ddc6719d593fd9e34033218e7af6b29df18d0/src/banyan_sigma/data/banyan_sigma_parameters.fits).
        
 An online version of this tool is available for 1-object queries at http://www.exoplanetes.umontreal.ca/banyan/banyansigma.php.
        
@@ -192,7 +192,7 @@ banyan-sigma targets.csv results.csv --min-probability 0.05
 If no association passes the threshold, the command still writes a CSV with
 the expected headers and no data rows.
 
-(2) A fits file containing the parameters of the multivariate Gaussian models of each Bayesian hypothesis must be included at /data/banyan_sigma_parameters.fits in the directory where banyan_sigma_ is compiled. The file provided with this release corresponds to the Gagné et al. 2026 MOCAdb paper models (https://ui.adsabs.harvard.edu/abs/2026arXiv260215695G/abstract), replacing the original set of 27 young associations described in Gagné et al. (2018). The original 2018 parameters file remains archived under /data/as_bsigma_paper/. The fits file can be written with the IDL MWRFITS.PRO function from an IDL array of structures of N elements, where N is the total number of multivariate Gaussians used in the models of all Bayesian hypotheses. Each element of this structure contains the following information:
+(2) BANYAN Σ loads its default FITS table from `src/banyan_sigma/data/banyan_sigma_parameters.fits`. To select this release explicitly, pass `custom_models=Table.read("banyan_sigma_parameters.fits")` to `membership_probability` using `astropy.table.Table`. The original 2018 models remain in `data/as_bsigma_paper/`. Each table row represents one Gaussian component and contains the following fields.
 
        NAME: The name of the model (scalar string).
        CENTER_VEC: Central XYZUVW position of the model (6D vector, in units of pc and km/s).
@@ -225,7 +225,7 @@ When this fits file is used, the Bayesian probabilities of each star will be ass
            
 This file must be located at /data/banyan_sigma_metrics.fits in the directory where BANYAN_SIGMA.pro is compiled. The archived metrics file under /data/as_bsigma_paper/ corresponds to the set of models described in Gagné et al. (2018).
 
-Currently, we have not provided this file for the default Gagné et al. 2026 MOCAdb paper models because it is rarely used, and the machine-learning performance metrics have not been computed for the updated model set.
+The optional performance metrics file has not been computed for the Gaia DR4 models. The original 2018 metrics apply only to the 2018 models.
            
 ## OPTIONAL INPUTS:
 

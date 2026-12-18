@@ -1,32 +1,18 @@
-import os
+from pathlib import Path
 
 import numpy as np
 from astropy.table import Table
 
-import banyan_sigma
 from banyan_sigma import membership_probability
 
 
-def _models():
-    path = os.path.join(
-        os.path.dirname(banyan_sigma.__file__),
-        "data",
-        "banyan_sigma_parameters.fits",
-    )
-    models = Table.read(path)
+# These reference predictions were made with the CAR, ABDMG and FIELD
+# rows at 6a3ddc6719d593fd9e34033218e7af6b29df18d0. Keep the numerical
+# parity checks independent of the evolving default catalogue.
+def _models(association="CAR"):
+    models = Table.read(Path(__file__).parent / "fixtures" / "idl_parity_models.fits")
     names = np.array([str(value).strip() for value in models["NAME"]])
-    return models[np.isin(names, ["CAR", "FIELD"])]
-
-
-def _models_with_mixture():
-    path = os.path.join(
-        os.path.dirname(banyan_sigma.__file__),
-        "data",
-        "banyan_sigma_parameters.fits",
-    )
-    models = Table.read(path)
-    names = np.array([str(value).strip() for value in models["NAME"]])
-    return models[np.isin(names, ["ABDMG", "FIELD"])]
+    return models[np.isin(names, [association, "FIELD"])]
 
 
 def _calculate(**mode):
@@ -112,7 +98,7 @@ def test_mixture_metrics_use_component_likelihood_weights():
         pmdec=[-63.4],
         epmra=[0.2],
         epmdec=[0.2],
-        custom_models=_models_with_mixture(),
+        custom_models=_models("ABDMG"),
         restrained_distance_range=np.array([[23.93], [75.0]]),
         use_rv=False,
         use_dist=False,
