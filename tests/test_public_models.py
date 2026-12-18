@@ -12,13 +12,14 @@ from banyan_sigma import membership_probability
 def test_bundled_model_set():
     path = Path(banyan_sigma.__file__).parent / "data" / "banyan_sigma_parameters.fits"
     assert fits.getval(path, "BSMDID") == 32
-    assert fits.getval(path, "NASSOC") == 8000
+    assert fits.getval(path, "NASSOC") == 7996
     models = Table.read(path)
     names = np.char.strip(models["NAME"].astype(str))
-    assert "PISMG" not in names
+    assert {"PISMG", "SIR", "UMAMG", "CASTAU", "CUMA"}.isdisjoint(names)
+    assert "UMA" in names
     assert np.sum(names == "FIELD") == 10
-    assert np.sum(names != "FIELD") == 11998
-    assert len(np.unique(names)) == 8001
+    assert np.sum(names != "FIELD") == 11988
+    assert len(np.unique(names)) == 7997
     assert np.isfinite(models["CENTER_VEC"]).all()
     assert (np.linalg.eigvalsh(models["COVARIANCE_MATRIX"]) > 0).all()
 
