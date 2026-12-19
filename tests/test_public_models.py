@@ -12,6 +12,9 @@ from banyan_sigma import membership_probability
 def test_bundled_model_set():
     path = Path(banyan_sigma.__file__).parent / "data" / "banyan_sigma_parameters.fits"
     assert fits.getval(path, "BSMDID") == 32
+    header = fits.getheader(path)
+    assert header["VERSION"] == "32.1"
+    assert [header[k] for k in ("PM", "PMRV", "PMPLX", "PMRVPLX")] == [.50, .68, .82, .90]
     assert fits.getval(path, "NASSOC") == 7996
     models = Table.read(path)
     names = np.char.strip(models["NAME"].astype(str))
