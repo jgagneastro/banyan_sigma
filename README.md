@@ -167,6 +167,112 @@ Name: 0, dtype: float64
 
 ```
 
+## Large proper motion errors (experimental Python API)
+
+Use `calibrate_pm` to target **90% recovery at a 90% threshold** for a
+specified set of hypotheses and measurement errors. The default classifier
+still uses the analytical approximation. The experiment leaves the FITS models
+and their published priors unchanged.
+
+```python
+from banyan_sigma import calibrate_pm, membership_probability
+
+errors = dict(epmra=30., epmdec=20., pm_corr=-0.35)
+cal = calibrate_pm(["TWA", "BPMG", "PLE"], **errors, scope="global", seed=3412)
+print(cal.report)
+print(cal.heldout_tpr, cal.ya_field_fpr)
+
+result = membership_probability(
+    ra=166.1, dec=-34.5, pmra=-64., pmdec=-18., **errors, pm_calibration=cal
+)
+print(result["YA_PROB"], result["ALL"])
+```
+
+`FIELD` is included automatically. Use the same error configuration for calibration
+and classification. PMRA includes cos(Dec). The optional `pm_corr` is the
+correlation of the two PM errors, in [−1, 1], and defaults to zero. With table
+input, the MC solver reads `PM_CORR` or the corresponding mapped column.
+To include RV, distance or parallax, add the relevant uncertainties to
+`errors` (`erv` in km/s, `edist` in pc or `eplx` in mas) and provide the
+corresponding measurements to `membership_probability`. For table input use
+the usual `use_rv`, `use_dist` or `use_plx` switches. The usual positive
+parallax inversion and propagated distance error still apply.
+
+### Which probability to threshold
+
+* `scope="pairwise"` (default) sets each association's log prior using that
+  group against FIELD alone. For a single group, threshold its `ALL` probability
+  or `YA_PROB` at 0.90. With several groups the individual `ALL` probabilities
+  compete for the same mass and have no guaranteed recovery.
+* `scope="global"` adds one common shift to target the pooled fraction of
+  simulated members with `YA_PROB >= 0.90` across the selected groups. It
+  preserves the relative association likelihoods. Each group contributes
+  the same number of initial draws. Inspect `cal.report.ya_tpr` for variation
+  between groups. Recovery of the correct group label is a separate question.
+* `target_tpr=0.90` applies in every mode. Set `target_tpr="release"` for
+  the 32.1 targets of 50%, 68%, 82% and 90% for PM alone, PM with RV,
+  PM with distance, and all three. The probability threshold stays at 0.90.
+
+Each calibration uses independent training and validation stars drawn from
+the supplied XYZUVW mixtures with their component weights. It injects the
+specified noise once. For group log evidence minus FIELD log evidence
+`R`, the fitted log prior is `log(9) - quantile(R, 1 - target_tpr)`. Global
+calibration repeats this step on the pooled training log odds after the
+pairwise offsets. The `pairwise_tpr` and `pairwise_fpr` columns refer to the
+first step. `original_prior_tpr` uses the same MC evidence with the original
+model prior. `heldout_tpr` summarizes the requested scope. `ya_field_fpr`
+measures the fraction of simulated FIELD controls passing the combined cut.
+Counts exclude nonpositive simulated distances or parallaxes.
+
+**Recovery is sensitivity.** The fraction of selected candidates that are true
+members also depends on the survey selection and the population mix. A cut
+that keeps 90% of members can admit many more field stars as PM errors grow.
+These tests use model draws and do not establish real-survey performance.
+
+### Integration and reuse
+
+At each trial distance the model is Gaussian in RV and both PM components.
+The solver integrates RV and the correlated PM error ellipse analytically,
+including its normalization. It samples log distance by randomized Sobol
+importance sampling, with proposals for both tight and broad PM errors.
+It accumulates likelihoods in log space before mixing components and applying
+the priors. This avoids missing narrow peaks in a wide error ellipse. It also
+avoids averaging normalized per-draw probabilities. Kinematic summaries use
+conditional PM draws and the zero-PM-error solver. Their errors include
+within-draw variance and the scatter between draws and mixture components.
+Both zero PM errors select the original solution.
+
+Reuse a calibration for rows with the same errors, observables, models and
+hypotheses. Group heterogeneous inputs by measurement configuration and fit
+each separately. Changed configurations are rejected. Manual priors, distance
+filters, per-hypothesis distance constraints and nonzero psi are incompatible
+with these calibrations. Use `custom_models` in both calls for a custom table.
+
+The defaults are `samples=256` (a power of two of at least 16),
+`n_calibration=4096`, `n_validation=4096` per group and `seed=0`. Increase
+the counts and repeat with another seed to check stability. Start with a
+shortlist. Global calibration evaluates every group on every simulated member,
+so its cost grows quadratically with group count. For an uncalibrated comparison
+only, `membership_probability(..., pm_mc_samples=256, pm_mc_seed=0)` uses the
+original priors and warns about recovery. `unit_priors=True, lnp_only=True`
+gives normalized log likelihoods for diagnostics. Integration is batched and
+does not use the legacy performance tables.
+
+### Reproducing the recovery check
+
+Run `PYTHONPATH=src python test_codes/pm_recovery.py` from this checkout.
+The script reports all four modes and field counts for TWA, BPMG and PLE.
+For example, with 4,096 held-out draws per group and seed 3412, the
+PM-only global results for the bundled 32.1 models were
+
+| PM errors (mas/yr) | Correlation | Pooled recovery | FIELD passing |
+| --- | ---: | ---: | ---: |
+| 30, 20 | −0.35 | 89.95% | 3 / 4,096 |
+| 150, 100 | +0.60 | 90.10% | 15 / 4,096 |
+
+The tests in `tests/test_pm_mc.py` also compare the integrated odds against
+independent distance quadrature with PM covariance added in velocity space.
+
 ## COMMAND-LINE CSV OUTPUT
 
 An installed copy also provides the `banyan-sigma` command (or equivalently

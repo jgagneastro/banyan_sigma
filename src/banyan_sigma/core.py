@@ -46,11 +46,49 @@ sin_dec_pol = np.sin(np.radians(dec_pol))
 cos_dec_pol = np.cos(np.radians(dec_pol))
 
 #Main BANYAN_SIGMA routine
-def membership_probability(stars_data=None,column_names=None,hypotheses=None,ln_priors=None,ntargets_max=1e7,ra=None,dec=None,pmra=None,pmdec=None,epmra=None,epmdec=None,dist=None,edist=None,rv=None,erv=None,psira=None,psidec=None,epsira=None,epsidec=None,plx=None,eplx=None,constraint_dist_per_hyp=None,constraint_edist_per_hyp=None,restrained_distance_range=None,unit_priors=False,lnp_only=False,no_xyz=False,use_rv=None,use_dist=None,use_plx=None,use_psi=None,custom_models=None):
+def membership_probability(stars_data=None, column_names=None, hypotheses=None,
+                           ln_priors=None, ntargets_max=1e7, ra=None, dec=None,
+                           pmra=None, pmdec=None, epmra=None, epmdec=None,
+                           dist=None, edist=None, rv=None, erv=None, psira=None,
+                           psidec=None, epsira=None, epsidec=None, plx=None, eplx=None,
+                           constraint_dist_per_hyp=None, constraint_edist_per_hyp=None,
+                           restrained_distance_range=None, unit_priors=False,
+                           lnp_only=False, no_xyz=False, use_rv=None, use_dist=None,
+                           use_plx=None, use_psi=None, custom_models=None, *,
+                           pm_mc_samples=None, pm_mc_seed=None, pm_corr=None,
+                           pm_calibration=None):
+	"""Classify stars, optionally marginalizing over their proper motions.
+
+	Pass a result from calibrate_pm for error-matched recovery. For an
+	uncalibrated likelihood experiment set pm_mc_samples to a power of two.
+	pm_corr is the correlation between the two errors in (mu_alpha*, mu_delta).
+	"""
+	mc_nodes = None
+	if pm_calibration is not None:
+		if (unit_priors or ln_priors is not None or constraint_dist_per_hyp is not None
+		        or restrained_distance_range is not None):
+			raise ValueError("pm_calibration requires unmodified priors and unrestricted models")
+		if hypotheses is None:
+			hypotheses = pm_calibration.hypotheses
+		if pm_mc_samples is None:
+			pm_mc_samples = pm_calibration.samples
+		if pm_mc_seed is None:
+			pm_mc_seed = pm_calibration.seed
+	if pm_mc_samples is not None:
+		if constraint_dist_per_hyp is not None:
+			raise ValueError("PM Monte Carlo does not support per-hypothesis distance constraints")
+		from .pm import pm_nodes, solve_pm
+		mc_nodes = pm_nodes(pm_mc_samples, 0 if pm_mc_seed is None else pm_mc_seed)
+		if pm_calibration is None and not unit_priors:
+			warnings.warn("PM Monte Carlo with existing priors has no guaranteed recovery rate. "
+			              "Use calibrate_pm for error-matched recovery.", stacklevel=2)
+	elif pm_corr is not None or pm_mc_seed is not None:
+		raise ValueError("pm_corr and pm_mc_seed require pm_mc_samples or pm_calibration")
 
 	#Automatically detect Astropy Tables and transform them to pandas dataframes
 	if stars_data is not None:
 		if isinstance(stars_data,Table):
+			stars_data = stars_data.copy(copy_data=False)
 			#First remove multi-dimensional columns to avoid crash
 			for keys in stars_data.keys():
 				if stars_data[keys].ndim != 1:
@@ -145,6 +183,7 @@ def membership_probability(stars_data=None,column_names=None,hypotheses=None,ln_
 	if epmdec is not None:
 		data_table['EPMDEC'] = epmdec
 	if plx is not None:
+		plx = np.asarray(plx, dtype=float)
 		data_table['DIST'] = 1e3/plx
 	if plx is not None and eplx is not None:
 		data_table['EDIST'] = 1e3/plx**2*eplx
@@ -164,6 +203,19 @@ def membership_probability(stars_data=None,column_names=None,hypotheses=None,ln_
 		data_table['EPSIRA'] = epsira
 	if epsidec is not None:
 		data_table['EPSIDEC'] = epsidec
+
+	if mc_nodes is not None:
+		if pm_corr is not None:
+			data_table['PM_CORR'] = pm_corr
+		elif 'PM_CORR' not in data_table:
+			data_table['PM_CORR'] = stars_data.get('PM_CORR', 0.) if stars_data is not None else 0.
+		required = ['RA', 'DEC', 'PMRA', 'PMDEC', 'EPMRA', 'EPMDEC', 'PM_CORR']
+		if not np.isfinite(data_table[required].to_numpy(float)).all():
+			raise ValueError("Sky positions, proper motions, PM errors and pm_corr must be finite")
+		if (data_table['PM_CORR'].abs() > 1).any():
+			raise ValueError("pm_corr must be between -1 and 1")
+		data_table.reset_index(drop=True, inplace=True)
+		mc_rows = (data_table[['EPMRA', 'EPMDEC']].to_numpy() > 0).any(axis=1)
 
 	#Check for unphysical data
 	if np.max((data_table['RA'] < 0.) | (data_table['RA'] >= 360.)) != 0:
@@ -202,8 +254,14 @@ def membership_probability(stars_data=None,column_names=None,hypotheses=None,ln_
 	if 'EDIST' not in data_table.keys():
 		data_table['EDIST'] = np.nan
 
+	if mc_nodes is not None:
+		for key in ('RV', 'DIST'):
+			obs, sigma = data_table[[key, 'E'+key]].to_numpy(float).T
+			if np.isinf(obs).any() or np.any(np.isfinite(obs) & ~np.isfinite(sigma)):
+				raise ValueError(f"{key} and its error must be finite when used")
+
 	if custom_models is not None:
-		parameters_str = custom_models
+		parameters_str = custom_models.copy()
 	else:
 		#Data file containing the parameters of Bayesian hypotheses
 		parameters_file = os.path.dirname(__file__)+os.sep+'data'+os.sep+'banyan_sigma_parameters.fits'
@@ -274,10 +332,6 @@ def membership_probability(stars_data=None,column_names=None,hypotheses=None,ln_
 		if np.max(np.isfinite(np.nansum(dist_per_hyp_arr,axis=1)) and np.isnan(np.sum(dist_per_hyp_arr,axis=1))):
 			raise ValueError('The constraint_dist_per_hyp and constraint_edist_per_hyp values must be all finite or all non-finite for a given star')
 
-	#Override priors to unity if the keyword unit_priors is set
-	if unit_priors is True:
-		parameters_str['LN_PRIOR'] = 0.
-
 	#Determine whether a trigonometric distance or a per-hypothesis distance constraint was set
 	if constraint_dist_per_hyp is not None:
 		distance_is_set = (np.isfinite(data_table['DIST']) | np.isfinite(np.nansum(dist_per_hyp_arr,axis=1)))
@@ -292,15 +346,15 @@ def membership_probability(stars_data=None,column_names=None,hypotheses=None,ln_
 	ln_priors_nd = np.zeros((nobj,nhyp))
 	ln_priors_nd_manual = np.zeros((nobj,nhyp))
 	for i in range(nhyp):
-		#Skip the field hypotheses as they do not have a Bayesian prior
-		if hypotheses[i].find('FIELD') != -1:
+		#Unit and MC-calibrated runs do not use the release priors.
+		if unit_priors or pm_calibration is not None or 'FIELD' in hypotheses[i]:
 			continue
 		#Read the parameters structure to identify the 4 priors associated with a given young association
 		#We must be careful here for associations that have more than one Gaussian component
-		if len(parameters_str.loc[hypotheses[i]]['LN_PRIOR'].shape) == 2:
-			ln_priors_i = parameters_str.loc[hypotheses[i]][0]['LN_PRIOR']
-		else:
-			ln_priors_i = parameters_str.loc[hypotheses[i]]['LN_PRIOR']
+		prior_row = parameters_str.loc[hypotheses[i]]
+		if isinstance(prior_row, Table):
+			prior_row = prior_row[0]
+		ln_priors_i = np.atleast_1d(prior_row['LN_PRIOR'])
 		#In the cases where only one prior is designated, assign it to all stars
 		if ln_priors_i.size == 1:
 			ln_priors_nd[:,i] = ln_priors_i[0]
@@ -310,6 +364,12 @@ def membership_probability(stars_data=None,column_names=None,hypotheses=None,ln_
 			ln_priors_nd[g_pm_rv,i] = ln_priors_i[1]
 			ln_priors_nd[g_pm_dist,i] = ln_priors_i[2]
 			ln_priors_nd[g_pm_rv_dist,i] = ln_priors_i[3]
+
+	if pm_calibration is not None:
+		ln_priors_nd = pm_calibration.priors_for(
+			data_table, parameters_str, hypotheses, pm_mc_samples, pm_mc_seed,
+			plx is not None or (stars_data is not None and 'PLX' in column_names)
+		)
 
 	#Include manual priors if they are specified as an input structure
 	if ln_priors is not None:
@@ -351,7 +411,7 @@ def membership_probability(stars_data=None,column_names=None,hypotheses=None,ln_
 
 	#Initiate an array that will contain the ln probabilities if those are the only required outputs
 	if lnp_only is True:
-		all_lnprobs = np.empty((nobj,nhyp))*np.nan
+		all_lnprobs = np.full((nobj,nhyp), np.nan)
 
 	#Loop on hypotheses to run BANYAN Sigma on
 	output_str_allhyps_list = []
@@ -404,7 +464,15 @@ def membership_probability(stars_data=None,column_names=None,hypotheses=None,ln_
 					selected_stars_ci = selected_stars[ind_from:ind_to]
 
 				#Solve the BANYAN Sigma integrals for this hypothesis and this batch of targets
-				if selected_stars_ci is None:
+				if mc_nodes is not None:
+					if selected_stars_ci is None:
+						output_str_ci = solve_pm(data_table_ci, parameters_str_row, mc_nodes, lnp_only)
+					else:
+						output_str_ci = empty_solver_output(nobj_ci)
+						if np.any(selected_stars_ci):
+							selected = solve_pm(data_table_ci.iloc[selected_stars_ci], parameters_str_row, mc_nodes, lnp_only)
+							output_str_ci.loc[selected_stars_ci, selected.columns] = selected.to_numpy()
+				elif selected_stars_ci is None:
 					output_str_ci = banyan_sigma_solve_multivar(data_table_ci['RA'].values,data_table_ci['DEC'].values,data_table_ci['PMRA'].values,data_table_ci['PMDEC'].values,data_table_ci['EPMRA'].values,data_table_ci['EPMDEC'].values,rv_measured=data_table_ci['RV'].values,rv_error=data_table_ci['ERV'].values,dist_measured=dist_for_this_hypothesis_ci,dist_error=edist_for_this_hypothesis_ci,psira=data_table_ci['PSIRA'].values,psidec=data_table_ci['PSIDEC'].values,psira_error=data_table_ci['EPSIRA'].values,psidec_error=data_table_ci['EPSIDEC'].values,precision_matrix=parameters_str_row['PRECISION_MATRIX'],center_vec=parameters_str_row['CENTER_VEC'],precision_matrix_determinant=parameters_str_row['PRECISION_DETERM'])
 				else:
 					output_str_ci = empty_solver_output(nobj_ci)
@@ -465,6 +533,12 @@ def membership_probability(stars_data=None,column_names=None,hypotheses=None,ln_
 			for coli in solver_output_columns[1:]:
 				values = output_str_multimodel[coli].values
 				output_str[coli] = np.nansum(metric_weights*values,axis=1)
+				if mc_nodes is not None and coli.startswith("E"):
+					# Combine within-component uncertainties and between-component scatter.
+					parent = coli[1:]
+					delta = output_str_multimodel[parent].values - output_str[parent].values[:,None]
+					uncertainty = np.sqrt(np.nansum(metric_weights*(values**2 + delta**2), axis=1))
+					output_str.loc[mc_rows,coli] = uncertainty[mc_rows]
 				output_str.loc[~np.isfinite(combined_lnprob),coli] = np.nan
 
 		#Use column multi-indexing to add a second title to the columns, which corresponds to the name of the Bayesian hypothesis
@@ -533,7 +607,7 @@ def membership_probability(stars_data=None,column_names=None,hypotheses=None,ln_
 	#	warnings.warn('The performance metrics file could not be found ! Performance metrics will not be calculated. Please make sure that you did not move "'+os.sep+'data'+os.sep+'banyan_sigma_metrics.fits" from the same path as the Python file banyan_sigma.py !')
 
 	#Avoid computing biased metrics if the unit_priors keyword was set
-	if os.path.isfile(metrics_file) and unit_priors is False:
+	if os.path.isfile(metrics_file) and unit_priors is False and mc_nodes is None:
 		metrics_str = Table.read(metrics_file,format='fits')
 		#Remove white spaces in association names
 		metrics_str['NAME'] = np.chararray.strip(np.array(metrics_str['NAME']))
@@ -791,7 +865,8 @@ def banyan_sigma_solve_multivar(ra,dec,pmra,pmdec,pmra_error,pmdec_error,precisi
 		raise ValueError('beta has an ill-defined value !')
 	gamma = OMEGA_GAMMA*OMEGA_TAU/OMEGA_OMEGA - GAMMA_TAU
 	dist_optimal = (np.sqrt(gamma**2+32.0*beta) - gamma) / (4.0*beta)
-	rv_optimal = (4.0 - GAMMA_GAMMA*dist_optimal**2 + GAMMA_TAU*dist_optimal)/(OMEGA_GAMMA*dist_optimal)
+	# Solve the RV normal equation directly, including when Omega.Gamma = 0.
+	rv_optimal = (OMEGA_TAU - OMEGA_GAMMA*dist_optimal)/OMEGA_OMEGA
 
 	#Propagate proper-motion errors at the unconstrained optimum. Measured RV and
 	#distance enter the likelihood moments above, but the reference IDL solver
@@ -852,7 +927,8 @@ def banyan_sigma_solve_multivar(ra,dec,pmra,pmdec,pmra_error,pmdec_error,precisi
 		raise ValueError('beta has an ill-defined value !')
 	gamma = OMEGA_GAMMA*OMEGA_TAU/OMEGA_OMEGA - GAMMA_TAU
 	dist_optimal = (np.sqrt(gamma**2+32.0*beta) - gamma) / (4.0*beta)
-	rv_optimal = (4.0 - GAMMA_GAMMA*dist_optimal**2 + GAMMA_TAU*dist_optimal)/(OMEGA_GAMMA*dist_optimal)
+	# Solve the RV normal equation directly, including when Omega.Gamma = 0.
+	rv_optimal = (OMEGA_TAU - OMEGA_GAMMA*dist_optimal)/OMEGA_OMEGA
 
 	#Calculate error bars on the optimal distance and radial velocity
 	edist_optimal = 1.0/np.sqrt(GAMMA_GAMMA)
