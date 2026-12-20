@@ -13,7 +13,8 @@ def test_bundled_model_set():
     path = Path(banyan_sigma.__file__).parent / "data" / "banyan_sigma_parameters.fits"
     assert fits.getval(path, "BSMDID") == 32
     header = fits.getheader(path)
-    assert header["VERSION"] == "32.1"
+    assert header["VERSION"] == "32.2"
+    assert header["DOI"] == "10.5281/zenodo.25459045"
     assert [header[k] for k in ("PM", "PMRV", "PMPLX", "PMRVPLX")] == [.50, .68, .82, .90]
     assert fits.getval(path, "NASSOC") == 7996
     models = Table.read(path)
@@ -21,7 +22,7 @@ def test_bundled_model_set():
     assert {"PISMG", "SIR", "UMAMG", "CASTAU", "CUMA"}.isdisjoint(names)
     assert "UMA" in names
     assert np.sum(names == "FIELD") == 10
-    assert np.sum(names != "FIELD") == 11988
+    assert np.sum(names != "FIELD") == 12027
     assert len(np.unique(names)) == 7997
     assert np.isfinite(models["CENTER_VEC"]).all()
     assert (np.linalg.eigvalsh(models["COVARIANCE_MATRIX"]) > 0).all()
